@@ -37,22 +37,6 @@ type PaymentAction = 'reconcile' | 'approve_manual' | 'reject';
 
 const STORAGE_PIN_KEY = 'sifrina_admin_pin';
 
-const SECTION1_STATUSES = new Set([
-  'ESPERANDO_PAGO',
-  'LISTO_PARA_PAGO',
-  'PENDIENTE_VALIDACION_BANCARIA',
-  'REVISION_MANUAL',
-  'PAGADO_COCINA',
-]);
-
-const STATUS_PRIORITY: Record<string, number> = {
-  REVISION_MANUAL: 1,
-  PENDIENTE_VALIDACION_BANCARIA: 2,
-  ESPERANDO_PAGO: 3,
-  LISTO_PARA_PAGO: 4,
-  PAGADO_COCINA: 5,
-};
-
 function getStatusBadgeStyle(status: string): string {
   switch (status) {
     case 'REVISION_MANUAL':
@@ -133,19 +117,19 @@ export default function AdminPagosPage() {
   const [pin, setPin] = useState<string>('');
   const [pinInput, setPinInput] = useState<string>('');
   const [isReady, setIsReady] = useState(false);
+  const [isVerifyingPin, setIsVerifyingPin] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
 
   const [orders, setOrders] = useState<PagoOrder[]>([]);
   const [smsPool, setSmsPool] = useState<SmsEntry[]>([]);
   const [serverTime, setServerTime] = useState<string | null>(null);
-  const [lastUpdated, setLastUpdated] = useState<string>('');
 
   const [autoRefresh, setAutoRefresh] = useState<boolean>(true);
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [busyOrderKey, setBusyOrderKey] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
-  // Leer PIN inicial desde sessionStorage
+  // Verificar PIN guardado en sessionStorage al montar
   useEffect(() => {
     try {
       const savedPin = sessionStorage.getItem(STORAGE_PIN_KEY);
@@ -160,9 +144,9 @@ export default function AdminPagosPage() {
   }, []);
 
   const fetchPagos = useCallback(
-    async (activePin?: string) => {
+    async (activePin?: string): Promise<boolean> => {
       const pinToUse = activePin ?? pin;
-      if (!pinToUse) return;
+      if (!pinToUse) return false;
 
       setIsLoading(true);
       try {
@@ -175,6 +159,8 @@ export default function AdminPagosPage() {
           cache: 'no-store',
         });
 
+        const data = await res.json().catch(() => ({}));
+
         if (res.status === 401) {
           try {
             sessionStorage.removeItem(STORAGE_PIN_KEY);
@@ -182,35 +168,30 @@ export default function AdminPagosPage() {
             // ignorar
           }
           setPin('');
-          setAuthError('PIN administrativo incorrecto. Verifica e intenta de nuevo.');
-          return;
+          setAuthError(data?.error || 'PIN inválido');
+          return false;
         }
 
-        const data = await res.json();
         if (!res.ok) {
           setFeedback({
             type: 'err',
             text: data?.error || `Error consultando pagos (${res.status})`,
           });
-          return;
+          return false;
         }
 
         setAuthError(null);
         setOrders(Array.isArray(data?.orders) ? data.orders : []);
         setSmsPool(Array.isArray(data?.smsPool) ? data.smsPool : []);
-        setServerTime(data?.serverTime ? String(data.serverTime) : null);
-        setLastUpdated(
-          new Date().toLocaleTimeString('es-VE', {
-            timeZone: 'America/Caracas',
-            hour12: false,
-          })
-        );
+        setServerTime(data?.serverTime ? String(data.serverTime) : new Date().toISOString());
+        return true;
       } catch (err) {
         console.error('[Pagos UI] Error:', err);
         setFeedback({
           type: 'err',
           text: 'Error de red consultando la trazabilidad de pagos.',
         });
+        return false;
       } finally {
         setIsLoading(false);
       }
@@ -218,7 +199,7 @@ export default function AdminPagosPage() {
     [pin]
   );
 
-  // Carga inicial cuando hay PIN
+  // Carga inicial cuando hay PIN en sessionStorage
   useEffect(() => {
     if (pin) {
       fetchPagos(pin);
@@ -234,6 +215,7 @@ export default function AdminPagosPage() {
     return () => clearInterval(interval);
   }, [pin, autoRefresh, fetchPagos]);
 
+  // Validar PIN contra GET /api/pagos antes de guardarlo en sessionStorage
   const handlePinSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleaned = pinInput.trim();
@@ -241,14 +223,47 @@ export default function AdminPagosPage() {
       setAuthError('Ingresa el PIN administrativo.');
       return;
     }
+
     setAuthError(null);
+    setIsVerifyingPin(true);
     try {
-      sessionStorage.setItem(STORAGE_PIN_KEY, cleaned);
+      const res = await fetch('/api/pagos', {
+        method: 'GET',
+        headers: {
+          'x-admin-pin': cleaned,
+          'Cache-Control': 'no-cache',
+        },
+        cache: 'no-store',
+      });
+
+      const data = await res.json().catch(() => ({}));
+
+      if (res.status === 401) {
+        setAuthError(data?.error || 'PIN inválido');
+        return;
+      }
+
+      if (!res.ok) {
+        setAuthError(data?.error || `Error del servidor (${res.status})`);
+        return;
+      }
+
+      try {
+        sessionStorage.setItem(STORAGE_PIN_KEY, cleaned);
+      } catch {
+        // ignorar
+      }
+
+      setOrders(Array.isArray(data?.orders) ? data.orders : []);
+      setSmsPool(Array.isArray(data?.smsPool) ? data.smsPool : []);
+      setServerTime(data?.serverTime ? String(data.serverTime) : new Date().toISOString());
+      setPin(cleaned);
+      setPinInput('');
     } catch {
-      // ignorar
+      setAuthError('Error de conexión al verificar el PIN.');
+    } finally {
+      setIsVerifyingPin(false);
     }
-    setPin(cleaned);
-    setPinInput('');
   };
 
   const handleLogout = () => {
@@ -293,7 +308,7 @@ export default function AdminPagosPage() {
 
       if (res.status === 401) {
         handleLogout();
-        setAuthError('Sesión expirada o PIN inválido.');
+        setAuthError('PIN inválido');
         return;
       }
 
@@ -327,19 +342,14 @@ export default function AdminPagosPage() {
     }
   };
 
-  // Filtrar y ordenar órdenes de Sección 1
-  const filteredOrders = orders
-    .filter((o) => SECTION1_STATUSES.has(String(o.status || '').toUpperCase().trim()))
-    .sort((a, b) => {
-      const pa = STATUS_PRIORITY[String(a.status || '').toUpperCase().trim()] ?? 99;
-      const pb = STATUS_PRIORITY[String(b.status || '').toUpperCase().trim()] ?? 99;
-      if (pa !== pb) return pa - pb;
-      const ta = parseTimestamp(a.updated_at || a.created_at);
-      const tb = parseTimestamp(b.updated_at || b.created_at);
-      return tb - ta;
-    });
+  // Ordenar órdenes por más reciente
+  const sortedOrders = [...orders].sort((a, b) => {
+    const ta = parseTimestamp(a.updated_at || a.created_at);
+    const tb = parseTimestamp(b.updated_at || b.created_at);
+    return tb - ta;
+  });
 
-  // Ordenar SMS Pool de más reciente a más antiguo
+  // Ordenar SMS Pool por más reciente
   const sortedSmsPool = [...smsPool].sort((a, b) => {
     const ta = parseTimestamp(a.created_at);
     const tb = parseTimestamp(b.created_at);
@@ -355,7 +365,7 @@ export default function AdminPagosPage() {
     );
   }
 
-  // Pantalla de PIN Administrativo
+  // Pantalla de acceso solicitando PIN administrativo
   if (!pin) {
     return (
       <div className="min-h-screen bg-black text-neutral-200 font-mono flex items-center justify-center p-4">
@@ -371,7 +381,7 @@ export default function AdminPagosPage() {
             Acceso Administrativo
           </h1>
           <p className="text-xs text-neutral-400 mb-4">
-            Ingresa el PIN de seguridad para consultar la trazabilidad y conciliación de pagos.
+            Ingresa el PIN para acceder a la trazabilidad de pagos.
           </p>
 
           {authError && (
@@ -387,20 +397,21 @@ export default function AdminPagosPage() {
               </label>
               <input
                 type="password"
-                inputMode="numeric"
                 autoFocus
+                disabled={isVerifyingPin}
                 value={pinInput}
                 onChange={(e) => setPinInput(e.target.value)}
-                placeholder="••••"
-                className="w-full bg-black border border-neutral-700 focus:border-yellow-400 rounded-lg px-3 py-2.5 text-yellow-400 text-base font-bold tracking-[0.3em] outline-none"
+                placeholder="••••••••"
+                className="w-full bg-black border border-neutral-700 focus:border-yellow-400 rounded-lg px-3 py-2.5 text-yellow-400 text-sm font-bold tracking-wider outline-none"
               />
             </div>
 
             <button
               type="submit"
-              className="w-full bg-yellow-400 hover:bg-yellow-300 text-black font-black py-2.5 rounded-lg text-xs uppercase tracking-wider transition cursor-pointer"
+              disabled={isVerifyingPin}
+              className="w-full bg-yellow-400 hover:bg-yellow-300 disabled:opacity-60 text-black font-black py-2.5 rounded-lg text-xs uppercase tracking-wider transition cursor-pointer"
             >
-              [ INGRESAR A CONSOLA ]
+              {isVerifyingPin ? '[ VERIFICANDO... ]' : '[ INGRESAR ]'}
             </button>
           </form>
 
@@ -425,18 +436,13 @@ export default function AdminPagosPage() {
             </span>
             <div>
               <h1 className="text-sm sm:text-base font-black text-yellow-400 tracking-wide uppercase">
-                SIFRINA CCS — TRAZABILIDAD Y CONCILIACIÓN DE PAGOS
+                SIFRINA CCS — TRAZABILIDAD DE PAGOS
               </h1>
-              <div className="flex items-center gap-3 text-[11px] text-neutral-400 mt-0.5 flex-wrap">
-                <span>
-                  Última actualización:{' '}
-                  <strong className="text-neutral-200">{lastUpdated || '—'}</strong>
-                </span>
-                {serverTime && (
-                  <span>
-                    Servidor: <strong className="text-neutral-300">{formatCaracasDateTime(serverTime)}</strong>
-                  </span>
-                )}
+              <div className="text-[11px] text-neutral-400 mt-0.5">
+                Hora del servidor:{' '}
+                <strong className="text-neutral-200">
+                  {serverTime ? formatCaracasDateTime(serverTime) : '—'}
+                </strong>
               </div>
             </div>
           </div>
@@ -474,7 +480,7 @@ export default function AdminPagosPage() {
               type="button"
               onClick={handleLogout}
               className="border border-neutral-800 hover:border-red-700/70 text-neutral-500 hover:text-red-300 px-2.5 py-1.5 rounded text-[11px] font-bold cursor-pointer transition"
-              title="Cerrar sesión administrativa"
+              title="Cerrar sesión"
             >
               [ SALIR ]
             </button>
@@ -502,27 +508,26 @@ export default function AdminPagosPage() {
           </div>
         )}
 
-        {/* SECCIÓN 1: ÓRDENES EN ESPERA DE PAGO / REVISIÓN */}
+        {/* SECCIÓN 1: ÓRDENES POR PAGAR / EN REVISIÓN */}
         <section className="space-y-3">
           <div className="flex items-center justify-between border-b border-neutral-800 pb-2">
             <h2 className="text-xs sm:text-sm font-black text-white uppercase tracking-wider">
-              ÓRDENES EN ESPERA DE PAGO / REVISIÓN
+              ÓRDENES POR PAGAR / EN REVISIÓN
             </h2>
             <span className="bg-yellow-500/20 text-yellow-300 border border-yellow-600/50 px-2 py-0.5 rounded font-bold text-[11px]">
-              {filteredOrders.length}
+              {sortedOrders.length}
             </span>
           </div>
 
-          {filteredOrders.length === 0 ? (
+          {sortedOrders.length === 0 ? (
             <div className="bg-neutral-950 border border-neutral-800 rounded-xl p-8 text-center text-neutral-500">
-              No hay órdenes en espera de pago o revisión en este momento.
+              No hay órdenes por pagar o en revisión en este momento.
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
-              {filteredOrders.map((order) => {
+              {sortedOrders.map((order) => {
                 const fuenteBadge = getFuenteBadge(order.fuente_comprobante);
                 const statusUpper = String(order.status || '').toUpperCase().trim();
-                const isPaid = statusUpper === 'PAGADO_COCINA';
                 const cliente = order.cliente_name || order.customer_name || 'Sin nombre';
                 const qty = order.cantidad || 1;
 
@@ -532,13 +537,12 @@ export default function AdminPagosPage() {
                     className={`bg-neutral-950 border rounded-xl p-3.5 flex flex-col justify-between gap-3 ${
                       statusUpper === 'REVISION_MANUAL'
                         ? 'border-red-600/80'
-                        : isPaid
-                        ? 'border-emerald-700/60 opacity-85'
+                        : statusUpper === 'PAGADO_COCINA'
+                        ? 'border-emerald-700/60'
                         : 'border-neutral-800'
                     }`}
                   >
                     <div className="space-y-2.5">
-                      {/* Top row: order_id + status */}
                       <div className="flex items-start justify-between gap-2">
                         <div>
                           <span className="text-yellow-400 font-black text-sm">
@@ -556,11 +560,10 @@ export default function AdminPagosPage() {
                         </span>
                       </div>
 
-                      {/* Grid datos de pago */}
                       <div className="grid grid-cols-2 gap-2 bg-black border border-neutral-900 rounded-lg p-2.5 text-[11px]">
                         <div>
                           <span className="text-neutral-500 block text-[10px]">CANTIDAD</span>
-                          <span className="text-neutral-100 font-bold">{qty}x maletín</span>
+                          <span className="text-neutral-100 font-bold">{qty}</span>
                         </div>
                         <div>
                           <span className="text-neutral-500 block text-[10px]">MÉTODO DE PAGO</span>
@@ -578,7 +581,6 @@ export default function AdminPagosPage() {
                         </div>
                       </div>
 
-                      {/* Origen del comprobante y datos leídos */}
                       <div className="bg-neutral-900/60 border border-neutral-800 rounded-lg p-2.5 space-y-1.5 text-[11px]">
                         <div className="flex items-center justify-between gap-2">
                           <span className="text-neutral-400 text-[10px] uppercase font-bold">
@@ -613,47 +615,40 @@ export default function AdminPagosPage() {
                       </div>
                     </div>
 
-                    {/* Botones de acción en órdenes pendientes */}
-                    {!isPaid ? (
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5 pt-2 border-t border-neutral-900">
-                        <button
-                          type="button"
-                          disabled={busyOrderKey !== null}
-                          onClick={() => handleOrderAction(order, 'reconcile')}
-                          className="bg-cyan-950/70 hover:bg-cyan-900/80 disabled:opacity-50 border border-cyan-600/70 text-cyan-200 font-black py-2 px-2 rounded text-[10px] uppercase cursor-pointer transition"
-                        >
-                          {busyOrderKey === `${order.order_id}:reconcile`
-                            ? 'PROCESANDO...'
-                            : '[ RE-CONCILIAR ]'}
-                        </button>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5 pt-2 border-t border-neutral-900">
+                      <button
+                        type="button"
+                        disabled={busyOrderKey !== null}
+                        onClick={() => handleOrderAction(order, 'reconcile')}
+                        className="bg-cyan-950/70 hover:bg-cyan-900/80 disabled:opacity-50 border border-cyan-600/70 text-cyan-200 font-black py-2 px-2 rounded text-[10px] uppercase cursor-pointer transition"
+                      >
+                        {busyOrderKey === `${order.order_id}:reconcile`
+                          ? 'PROCESANDO...'
+                          : '[ RE-CONCILIAR ]'}
+                      </button>
 
-                        <button
-                          type="button"
-                          disabled={busyOrderKey !== null}
-                          onClick={() => handleOrderAction(order, 'approve_manual')}
-                          className="bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-black font-black py-2 px-2 rounded text-[10px] uppercase cursor-pointer transition"
-                        >
-                          {busyOrderKey === `${order.order_id}:approve_manual`
-                            ? 'APROBANDO...'
-                            : '[ APROBAR MANUAL ]'}
-                        </button>
+                      <button
+                        type="button"
+                        disabled={busyOrderKey !== null}
+                        onClick={() => handleOrderAction(order, 'approve_manual')}
+                        className="bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-black font-black py-2 px-2 rounded text-[10px] uppercase cursor-pointer transition"
+                      >
+                        {busyOrderKey === `${order.order_id}:approve_manual`
+                          ? 'APROBANDO...'
+                          : '[ APROBAR MANUAL ]'}
+                      </button>
 
-                        <button
-                          type="button"
-                          disabled={busyOrderKey !== null}
-                          onClick={() => handleOrderAction(order, 'reject')}
-                          className="bg-red-950/70 hover:bg-red-900/80 disabled:opacity-50 border border-red-600/70 text-red-200 font-black py-2 px-2 rounded text-[10px] uppercase cursor-pointer transition"
-                        >
-                          {busyOrderKey === `${order.order_id}:reject`
-                            ? 'ENVIANDO...'
-                            : '[ PEDIR COMPROBANTE ]'}
-                        </button>
-                      </div>
-                    ) : (
-                      <div className="pt-2 border-t border-neutral-900 text-center text-[10px] font-black text-emerald-400 uppercase tracking-wider">
-                        ✔ Conciliado y enviado a cocina
-                      </div>
-                    )}
+                      <button
+                        type="button"
+                        disabled={busyOrderKey !== null}
+                        onClick={() => handleOrderAction(order, 'reject')}
+                        className="bg-red-950/70 hover:bg-red-900/80 disabled:opacity-50 border border-red-600/70 text-red-200 font-black py-2 px-2 rounded text-[10px] uppercase cursor-pointer transition"
+                      >
+                        {busyOrderKey === `${order.order_id}:reject`
+                          ? 'ENVIANDO...'
+                          : '[ PEDIR COMPROBANTE ]'}
+                      </button>
+                    </div>
                   </article>
                 );
               })}
@@ -661,11 +656,11 @@ export default function AdminPagosPage() {
           )}
         </section>
 
-        {/* SECCIÓN 2: POOL EN VIVO DE SMS BANCARIOS — CENTINELA */}
+        {/* SECCIÓN 2: POOL SMS BANCARIOS — CENTINELA */}
         <section className="space-y-3">
           <div className="flex items-center justify-between border-b border-neutral-800 pb-2">
             <h2 className="text-xs sm:text-sm font-black text-white uppercase tracking-wider">
-              POOL EN VIVO DE SMS BANCARIOS — CENTINELA
+              POOL SMS BANCARIOS — CENTINELA
             </h2>
             <span className="bg-cyan-950/60 text-cyan-300 border border-cyan-700/60 px-2 py-0.5 rounded font-bold text-[11px]">
               {sortedSmsPool.length} SMS
@@ -681,7 +676,7 @@ export default function AdminPagosPage() {
                     <th className="py-2.5 px-3">Referencia</th>
                     <th className="py-2.5 px-3">Monto</th>
                     <th className="py-2.5 px-3">Teléfono Origen</th>
-                    <th className="py-2.5 px-3">Fecha / Hora</th>
+                    <th className="py-2.5 px-3">Created At</th>
                     <th className="py-2.5 px-3 text-right">Estado</th>
                   </tr>
                 </thead>

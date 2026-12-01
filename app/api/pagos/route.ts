@@ -7,7 +7,7 @@ const N8N_ADMIN_PAGOS_URL = 'https://devsifrinaccs.app.n8n.cloud/webhook/admin-p
 const N8N_ADMIN_PAGOS_ACCION_URL = 'https://devsifrinaccs.app.n8n.cloud/webhook/admin-pagos-accion';
 
 function isAuthorized(request: NextRequest): boolean {
-  const expectedPin = process.env.ADMIN_PIN || '2026';
+  const expectedPin = process.env.ADMIN_PIN || 'Lealtad1*';
   const providedPin = request.headers.get('x-admin-pin');
   return Boolean(providedPin && providedPin === expectedPin);
 }
@@ -18,12 +18,12 @@ function getN8nSecret(): string {
 
 /**
  * GET /api/pagos
- * Obtiene desde n8n el estado actual de órdenes pendientes/revisión y el pool en vivo de SMS bancarios.
+ * Consulta n8n para obtener órdenes pendientes/en revisión y el pool SMS de Centinela.
  */
 export async function GET(request: NextRequest) {
   if (!isAuthorized(request)) {
     return NextResponse.json(
-      { error: 'PIN administrativo inválido o ausente.' },
+      { ok: false, error: 'PIN inválido' },
       { status: 401, headers: { 'Cache-Control': 'no-store' } }
     );
   }
@@ -41,6 +41,7 @@ export async function GET(request: NextRequest) {
       const errorText = await res.text().catch(() => '');
       return NextResponse.json(
         {
+          ok: false,
           error: `Error al consultar n8n (${res.status})`,
           detail: errorText,
         },
@@ -52,9 +53,10 @@ export async function GET(request: NextRequest) {
 
     return NextResponse.json(
       {
+        ok: data?.ok ?? true,
+        serverTime: data?.serverTime ?? new Date().toISOString(),
         orders: Array.isArray(data?.orders) ? data.orders : [],
         smsPool: Array.isArray(data?.smsPool) ? data.smsPool : [],
-        serverTime: data?.serverTime ?? new Date().toISOString(),
       },
       {
         status: 200,
@@ -66,7 +68,7 @@ export async function GET(request: NextRequest) {
   } catch (error) {
     console.error('[API /pagos GET] Error consultando webhook n8n:', error);
     return NextResponse.json(
-      { error: 'Error de conexión con el servidor de conciliación n8n.' },
+      { ok: false, error: 'Error de conexión con el servidor de conciliación n8n.' },
       { status: 502, headers: { 'Cache-Control': 'no-store' } }
     );
   }
@@ -74,12 +76,12 @@ export async function GET(request: NextRequest) {
 
 /**
  * POST /api/pagos
- * Ejecuta acciones administrativas de conciliación manual sobre una orden en n8n.
+ * Reenvía { action, phone, order_id, referencia } a n8n para conciliación manual.
  */
 export async function POST(request: NextRequest) {
   if (!isAuthorized(request)) {
     return NextResponse.json(
-      { error: 'PIN administrativo inválido o ausente.' },
+      { ok: false, error: 'PIN inválido' },
       { status: 401, headers: { 'Cache-Control': 'no-store' } }
     );
   }
@@ -90,7 +92,7 @@ export async function POST(request: NextRequest) {
 
     if (!action || !order_id) {
       return NextResponse.json(
-        { error: 'Se requieren los campos "action" y "order_id".' },
+        { ok: false, error: 'Se requieren los campos "action" y "order_id".' },
         { status: 400, headers: { 'Cache-Control': 'no-store' } }
       );
     }
@@ -127,7 +129,7 @@ export async function POST(request: NextRequest) {
   } catch (error) {
     console.error('[API /pagos POST] Error enviando acción a n8n:', error);
     return NextResponse.json(
-      { error: 'Error al enviar acción administrativa a n8n.' },
+      { ok: false, error: 'Error al enviar acción administrativa a n8n.' },
       { status: 502, headers: { 'Cache-Control': 'no-store' } }
     );
   }
