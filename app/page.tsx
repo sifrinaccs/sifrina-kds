@@ -7,6 +7,7 @@ interface Order {
   customerName: string;
   phone?: string;
   status: "standby" | "payment_pending" | "kitchen" | "dispatched";
+  quantity?: number;
   toppings: string[];
   beverage?: string;
   modifications?: string;
@@ -315,9 +316,16 @@ export default function IndustrialKDS() {
               .filter((o) => o.status === "standby")
               .map((order) => (
                 <div key={order.id} className="bg-neutral-900 border border-neutral-800 p-2 rounded">
-                  <div className="flex justify-between items-baseline font-bold">
-                    <span className="text-cyan-300 text-sm">{order.id}</span>
-                    <span className="text-[10px] text-neutral-500">{getElapsedTime(order.createdAt)}</span>
+                  <div className="flex justify-between items-baseline font-bold gap-1">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="text-cyan-300 text-sm">{order.id}</span>
+                      {(order.quantity ?? 0) > 1 && (
+                        <span className="bg-yellow-400 text-black px-1.5 py-0.5 rounded font-black text-[10px] tracking-wide">
+                          {order.quantity}x MALETINES
+                        </span>
+                      )}
+                    </div>
+                    <span className="text-[10px] text-neutral-500 shrink-0">{getElapsedTime(order.createdAt)}</span>
                   </div>
                   <div className="text-neutral-200 font-semibold truncate mt-0.5">{order.customerName}</div>
                   <div className="text-[10px] text-neutral-400 mt-1 italic">En conversacion...</div>
@@ -339,9 +347,16 @@ export default function IndustrialKDS() {
               .filter((o) => o.status === "payment_pending")
               .map((order) => (
                 <div key={order.id} className="bg-neutral-900 border border-yellow-900/60 p-2 rounded">
-                  <div className="flex justify-between items-baseline font-bold">
-                    <span className="text-yellow-400 text-sm">{order.id}</span>
-                    <span className="text-[10px] text-yellow-600">{getElapsedTime(order.createdAt)}</span>
+                  <div className="flex justify-between items-baseline font-bold gap-1">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="text-yellow-400 text-sm">{order.id}</span>
+                      {(order.quantity ?? 0) > 1 && (
+                        <span className="bg-yellow-400 text-black px-1.5 py-0.5 rounded font-black text-[10px] tracking-wide">
+                          {order.quantity}x MALETINES
+                        </span>
+                      )}
+                    </div>
+                    <span className="text-[10px] text-yellow-600 shrink-0">{getElapsedTime(order.createdAt)}</span>
                   </div>
                   <div className="text-neutral-200 font-semibold truncate">{order.customerName}</div>
                   <div className="text-[11px] text-yellow-300 font-bold mt-1">Bs. {order.totalBs}</div>
@@ -364,11 +379,18 @@ export default function IndustrialKDS() {
               .filter((o) => o.status === "kitchen")
               .map((order) => (
                 <div key={order.id} className="bg-neutral-900 border border-orange-500/80 p-2.5 rounded shadow">
-                  <div className="flex justify-between items-start font-bold">
-                    <span className="bg-orange-500 text-black px-1.5 py-0.5 rounded font-black text-sm">
-                      {order.id}
-                    </span>
-                    <span className="text-orange-400 font-mono font-bold text-xs bg-orange-950 px-1.5 py-0.5 rounded border border-orange-800">
+                  <div className="flex justify-between items-start font-bold gap-1">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="bg-orange-500 text-black px-1.5 py-0.5 rounded font-black text-sm">
+                        {order.id}
+                      </span>
+                      {(order.quantity ?? 0) > 1 && (
+                        <span className="bg-yellow-400 text-black px-1.5 py-0.5 rounded font-black text-xs tracking-wide border border-yellow-200 shadow-sm">
+                          {order.quantity}x MALETINES
+                        </span>
+                      )}
+                    </div>
+                    <span className="text-orange-400 font-mono font-bold text-xs bg-orange-950 px-1.5 py-0.5 rounded border border-orange-800 shrink-0">
                       {getElapsedTime(order.createdAt)}
                     </span>
                   </div>
@@ -380,7 +402,9 @@ export default function IndustrialKDS() {
 
                   {/* ESPECIFICACIONES DE ARMADO */}
                   <div className="mt-1.5 bg-black p-1.5 rounded border border-neutral-800 space-y-1">
-                    <div className="font-bold text-yellow-400 text-[11px]">1x MALETIN DUO CLASICO</div>
+                    <div className="font-bold text-yellow-400 text-[11px]">
+                      {(order.quantity ?? 0) > 1 ? `${order.quantity}x MALETINES DUO CLASICO` : "1x MALETIN DUO CLASICO"}
+                    </div>
                     
                     {(order.modificaciones || order.modifications) && 
                      (order.modificaciones !== "Ninguno" && order.modifications !== "Ninguno") && (
@@ -392,6 +416,12 @@ export default function IndustrialKDS() {
                     <div className="text-[10px] text-neutral-300">
                       Bebida: <span className="font-bold text-white">{order.beverage || "MALTA"}</span>
                     </div>
+
+                    {order.extras && order.extras.trim() !== "" && order.extras !== "Ninguno" && (
+                      <div className="bg-amber-950/90 text-amber-300 font-black px-1.5 py-0.5 rounded text-[10px] border border-amber-500/80">
+                        + EXTRA: {order.extras}
+                      </div>
+                    )}
 
                     <div className="text-[10px] text-neutral-300 border-t border-neutral-800 pt-1">
                       <span className="text-orange-400 font-bold block text-[9px] uppercase tracking-wider">
@@ -430,9 +460,16 @@ export default function IndustrialKDS() {
               .filter((o) => o.status === "dispatched")
               .map((order) => (
                 <div key={order.id} className="bg-neutral-900/60 border border-neutral-800 p-2 rounded opacity-70">
-                  <div className="flex justify-between items-baseline font-bold">
-                    <span className="text-emerald-400 text-xs">{order.id}</span>
-                    <span className="text-[9px] text-neutral-500">LISTO</span>
+                  <div className="flex justify-between items-baseline font-bold gap-1">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="text-emerald-400 text-xs">{order.id}</span>
+                      {(order.quantity ?? 0) > 1 && (
+                        <span className="bg-yellow-400 text-black px-1 py-0.5 rounded font-black text-[9px] tracking-wide">
+                          {order.quantity}x MALETINES
+                        </span>
+                      )}
+                    </div>
+                    <span className="text-[9px] text-neutral-500 shrink-0">LISTO</span>
                   </div>
                   <div className="text-neutral-300 font-medium truncate text-[11px]">{order.customerName}</div>
                   <div className="text-[10px] text-emerald-500 truncate mt-0.5">{order.deliveryZone}</div>

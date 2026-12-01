@@ -19,8 +19,10 @@ export interface Order {
   customerName: string;
   phone?: string; // Número de WhatsApp del cliente para n8n
   status: OrderStatus;
+  quantity?: number; // Cantidad de maletines en la orden
   toppings: string[]; // Setbox: únicamente Reina Pepiada, Chuleta glaseada con papelón, Carne mechada, Pepinillos agridulces
   beverage: string; // Malta Polar o Pepsi (lata 355ml o botella 1.5L)
+  extras?: string; // Bebidas o extras adicionales (ej. "1x Malta Polar 355ml")
   modificaciones: string; // ej. "SIN PAPITAS", "SIN RIKESA"
   totalBs: string;
   totalUsd: string;

@@ -48,6 +48,8 @@ export const upsertOrder = (orderData: Partial<Order> & { id: string }): Order =
       phone: orderData.phone !== undefined ? orderData.phone : existing.phone,
       customerName: orderData.customerName || existing.customerName,
       status: orderData.status || existing.status,
+      quantity: orderData.quantity !== undefined ? orderData.quantity : existing.quantity,
+      extras: orderData.extras !== undefined ? orderData.extras : existing.extras,
       createdAt: orderData.createdAt ? parseCreatedAt(orderData.createdAt) : existing.createdAt,
     };
     if (orderData.status === 'dispatched' && !updated.completedAt) {
@@ -64,8 +66,10 @@ export const upsertOrder = (orderData: Partial<Order> & { id: string }): Order =
     customerName: orderData.customerName || 'Cliente WhatsApp',
     phone: orderData.phone || '',
     status: orderData.status || 'standby',
+    quantity: orderData.quantity !== undefined ? orderData.quantity : 1,
     toppings: Array.isArray(orderData.toppings) ? orderData.toppings : ['Reina Pepiada', 'Chuleta glaseada con papelón'],
     beverage: orderData.beverage || 'Malta Polar 355ml',
+    extras: orderData.extras !== undefined ? orderData.extras : '',
     modificaciones: orderData.modificaciones || 'Ninguna',
     totalBs: orderData.totalBs || 'Bs 0.00',
     totalUsd: orderData.totalUsd || '$0.00',

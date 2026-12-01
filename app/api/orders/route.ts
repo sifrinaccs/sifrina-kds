@@ -94,13 +94,20 @@ export async function POST(request: NextRequest) {
     // Obtener orden previa en memoria si existe para preservar teléfono y datos
     const existingOrder = getOrderById(body.id);
 
+    const parsedQuantity =
+      body.quantity !== undefined && body.quantity !== null && !isNaN(Number(body.quantity))
+        ? Number(body.quantity)
+        : existingOrder?.quantity;
+
     const orderToSave: Partial<Order> & { id: string } = {
       id: body.id,
       customerName: body.customerName || existingOrder?.customerName || 'Cliente WhatsApp',
       phone: body.phone !== undefined ? body.phone : existingOrder?.phone,
       status,
+      quantity: parsedQuantity,
       toppings: Array.isArray(body.toppings) ? body.toppings : existingOrder?.toppings,
       beverage: body.beverage || existingOrder?.beverage,
+      extras: body.extras !== undefined ? String(body.extras) : existingOrder?.extras,
       modificaciones: body.modificaciones || body.modifications || existingOrder?.modificaciones,
       totalBs: body.totalBs || existingOrder?.totalBs,
       totalUsd: body.totalUsd || existingOrder?.totalUsd,
@@ -119,6 +126,7 @@ export async function POST(request: NextRequest) {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
+            'x-sifrina-secret': process.env.N8N_WEBHOOK_SECRET || process.env.KDS_SECRET || '',
           },
           body: JSON.stringify({
             id: savedOrder.id,
