@@ -14,6 +14,7 @@ interface PagoOrder {
   total_usd?: string | number;
   total_bs?: string | number;
   fuente_comprobante?: string | null;
+  comprobante_url?: string | null;
   ultimo_ref?: string | null;
   ultimo_monto?: string | number | null;
   motivo_revision?: string | null;
@@ -33,9 +34,25 @@ interface SmsEntry {
   order_id?: string | null;
 }
 
-type PaymentAction = 'reconcile' | 'approve_manual' | 'reject';
+type PaymentAction = 'reconcile' | 'approve_manual' | 'reject' | 'archive';
+type FilterTab = 'PENDIENTES' | 'CONCILIADOS' | 'TODOS';
 
 const STORAGE_PIN_KEY = 'sifrina_admin_pin';
+
+const PENDING_STATUSES = new Set([
+  'ESPERANDO_PAGO',
+  'LISTO_PARA_PAGO',
+  'PENDIENTE_VALIDACION_BANCARIA',
+  'REVISION_MANUAL',
+  'ARMANDO',
+]);
+
+const CLOSED_STATUSES = new Set([
+  'PAGADO_COCINA',
+  'EN_RUTA',
+  'ENTREGADO_AUTO',
+  'CANCELADO_INACTIVIDAD',
+]);
 
 function getStatusBadgeStyle(status: string): string {
   switch (status) {
@@ -47,8 +64,14 @@ function getStatusBadgeStyle(status: string): string {
       return 'bg-yellow-950/80 text-yellow-300 border-yellow-600/80';
     case 'LISTO_PARA_PAGO':
       return 'bg-cyan-950/80 text-cyan-300 border-cyan-600/80';
+    case 'ARMANDO':
+      return 'bg-amber-950/80 text-amber-300 border-amber-600/80';
     case 'PAGADO_COCINA':
+    case 'EN_RUTA':
+    case 'ENTREGADO_AUTO':
       return 'bg-emerald-950/80 text-emerald-300 border-emerald-600/80';
+    case 'CANCELADO_INACTIVIDAD':
+      return 'bg-neutral-900 text-neutral-400 border-neutral-700';
     default:
       return 'bg-neutral-900 text-neutral-300 border-neutral-700';
   }
@@ -126,6 +149,8 @@ export default function AdminPagosPage() {
 
   const [autoRefresh, setAutoRefresh] = useState<boolean>(true);
   const [isLoading, setIsLoading] = useState<boolean>(false);
+  const [isCleaningClosed, setIsCleaningClosed] = useState<boolean>(false);
+  const [activeTab, setActiveTab] = useState<FilterTab>('PENDIENTES');
   const [busyOrderKey, setBusyOrderKey] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
@@ -292,18 +317,27 @@ export default function AdminPagosPage() {
     setFeedback(null);
 
     try {
+      const payload =
+        action === 'archive'
+          ? {
+              action: 'archive',
+              phone: order.phone || '',
+              order_id: order.order_id,
+            }
+          : {
+              action,
+              phone: order.phone || '',
+              order_id: order.order_id,
+              referencia: order.ultimo_ref || '',
+            };
+
       const res = await fetch('/api/pagos', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           'x-admin-pin': pin,
         },
-        body: JSON.stringify({
-          action,
-          phone: order.phone || '',
-          order_id: order.order_id,
-          referencia: order.ultimo_ref || '',
-        }),
+        body: JSON.stringify(payload),
       });
 
       if (res.status === 401) {
@@ -323,6 +357,7 @@ export default function AdminPagosPage() {
           reconcile: 'Re-conciliación ejecutada',
           approve_manual: 'Pago aprobado manualmente',
           reject: 'Comprobante solicitado al cliente',
+          archive: 'Orden sacada de espera',
         };
         setFeedback({
           type: 'ok',
@@ -348,6 +383,78 @@ export default function AdminPagosPage() {
     const tb = parseTimestamp(b.updated_at || b.created_at);
     return tb - ta;
   });
+
+  const pendingOrders = sortedOrders.filter((o) =>
+    PENDING_STATUSES.has(String(o.status || '').toUpperCase().trim())
+  );
+  const closedOrders = sortedOrders.filter((o) =>
+    CLOSED_STATUSES.has(String(o.status || '').toUpperCase().trim())
+  );
+
+  const visibleOrders =
+    activeTab === 'PENDIENTES'
+      ? pendingOrders
+      : activeTab === 'CONCILIADOS'
+      ? closedOrders
+      : sortedOrders;
+
+  const handleCleanConciliated = async () => {
+    if (closedOrders.length === 0) return;
+    const confirmed = window.confirm(
+      `¿Archivar ${closedOrders.length} orden(es) conciliada(s) / cerrada(s)?`
+    );
+    if (!confirmed) return;
+
+    setIsCleaningClosed(true);
+    setFeedback(null);
+    let successCount = 0;
+
+    try {
+      const results = await Promise.all(
+        closedOrders.map((order) =>
+          fetch('/api/pagos', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-admin-pin': pin,
+            },
+            body: JSON.stringify({
+              action: 'archive',
+              phone: order.phone || '',
+              order_id: order.order_id,
+            }),
+          })
+        )
+      );
+
+      for (const r of results) {
+        if (r.status === 401) {
+          handleLogout();
+          setAuthError('PIN inválido');
+          return;
+        }
+        if (r.ok) successCount += 1;
+      }
+
+      setFeedback({
+        type: successCount > 0 ? 'ok' : 'err',
+        text:
+          successCount > 0
+            ? `Se archivaron ${successCount} orden(es) conciliada(s).`
+            : 'No se pudieron archivar las órdenes conciliadas.',
+      });
+
+      await fetchPagos(pin);
+    } catch (err) {
+      console.error('[Pagos UI] Error limpiando conciliados:', err);
+      setFeedback({
+        type: 'err',
+        text: 'Error de red al limpiar órdenes conciliadas.',
+      });
+    } finally {
+      setIsCleaningClosed(false);
+    }
+  };
 
   // Ordenar SMS Pool por más reciente
   const sortedSmsPool = [...smsPool].sort((a, b) => {
@@ -510,26 +617,79 @@ export default function AdminPagosPage() {
 
         {/* SECCIÓN 1: ÓRDENES POR PAGAR / EN REVISIÓN */}
         <section className="space-y-3">
-          <div className="flex items-center justify-between border-b border-neutral-800 pb-2">
-            <h2 className="text-xs sm:text-sm font-black text-white uppercase tracking-wider">
-              ÓRDENES POR PAGAR / EN REVISIÓN
-            </h2>
-            <span className="bg-yellow-500/20 text-yellow-300 border border-yellow-600/50 px-2 py-0.5 rounded font-bold text-[11px]">
-              {sortedOrders.length}
-            </span>
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-neutral-800 pb-2">
+            <div className="flex items-center gap-2">
+              <h2 className="text-xs sm:text-sm font-black text-white uppercase tracking-wider">
+                ÓRDENES POR PAGAR / EN REVISIÓN
+              </h2>
+              <span className="bg-yellow-500/20 text-yellow-300 border border-yellow-600/50 px-2 py-0.5 rounded font-bold text-[11px]">
+                {visibleOrders.length}
+              </span>
+            </div>
+
+            {/* Pestañas de filtro y botón Limpiar Conciliados */}
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <button
+                type="button"
+                onClick={() => setActiveTab('PENDIENTES')}
+                className={`px-2.5 py-1 rounded text-[10px] font-black uppercase border cursor-pointer transition ${
+                  activeTab === 'PENDIENTES'
+                    ? 'bg-yellow-400 text-black border-yellow-300'
+                    : 'bg-neutral-950 text-neutral-400 border-neutral-800 hover:border-neutral-600'
+                }`}
+              >
+                PENDIENTES ({pendingOrders.length})
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveTab('CONCILIADOS')}
+                className={`px-2.5 py-1 rounded text-[10px] font-black uppercase border cursor-pointer transition ${
+                  activeTab === 'CONCILIADOS'
+                    ? 'bg-emerald-500 text-black border-emerald-400'
+                    : 'bg-neutral-950 text-neutral-400 border-neutral-800 hover:border-neutral-600'
+                }`}
+              >
+                CONCILIADOS / CERRADOS ({closedOrders.length})
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveTab('TODOS')}
+                className={`px-2.5 py-1 rounded text-[10px] font-black uppercase border cursor-pointer transition ${
+                  activeTab === 'TODOS'
+                    ? 'bg-neutral-200 text-black border-white'
+                    : 'bg-neutral-950 text-neutral-400 border-neutral-800 hover:border-neutral-600'
+                }`}
+              >
+                TODOS ({sortedOrders.length})
+              </button>
+
+              {(activeTab === 'CONCILIADOS' || activeTab === 'TODOS') && (
+                <button
+                  type="button"
+                  disabled={isCleaningClosed || closedOrders.length === 0}
+                  onClick={handleCleanConciliated}
+                  className="bg-neutral-900 hover:bg-red-950/70 disabled:opacity-40 border border-neutral-700 hover:border-red-600/70 text-neutral-300 hover:text-red-200 px-2.5 py-1 rounded text-[10px] font-black uppercase cursor-pointer transition"
+                >
+                  {isCleaningClosed ? '[ LIMPIANDO... ]' : '[ LIMPIAR CONCILIADOS ]'}
+                </button>
+              )}
+            </div>
           </div>
 
-          {sortedOrders.length === 0 ? (
+          {visibleOrders.length === 0 ? (
             <div className="bg-neutral-950 border border-neutral-800 rounded-xl p-8 text-center text-neutral-500">
-              No hay órdenes por pagar o en revisión en este momento.
+              No hay órdenes en esta pestaña en este momento.
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
-              {sortedOrders.map((order) => {
+              {visibleOrders.map((order) => {
                 const fuenteBadge = getFuenteBadge(order.fuente_comprobante);
                 const statusUpper = String(order.status || '').toUpperCase().trim();
                 const cliente = order.cliente_name || order.customer_name || 'Sin nombre';
                 const qty = order.cantidad || 1;
+                const comprobanteUrl = order.comprobante_url?.trim() || '';
 
                 return (
                   <article
@@ -537,7 +697,7 @@ export default function AdminPagosPage() {
                     className={`bg-neutral-950 border rounded-xl p-3.5 flex flex-col justify-between gap-3 ${
                       statusUpper === 'REVISION_MANUAL'
                         ? 'border-red-600/80'
-                        : statusUpper === 'PAGADO_COCINA'
+                        : CLOSED_STATUSES.has(statusUpper)
                         ? 'border-emerald-700/60'
                         : 'border-neutral-800'
                     }`}
@@ -586,11 +746,23 @@ export default function AdminPagosPage() {
                           <span className="text-neutral-400 text-[10px] uppercase font-bold">
                             Origen Comprobante:
                           </span>
-                          <span
-                            className={`px-2 py-0.5 rounded border text-[10px] font-black ${fuenteBadge.className}`}
-                          >
-                            {fuenteBadge.label}
-                          </span>
+                          {comprobanteUrl ? (
+                            <a
+                              href={comprobanteUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className={`px-2 py-0.5 rounded border text-[10px] font-black underline decoration-sky-400/70 hover:brightness-125 transition ${fuenteBadge.className}`}
+                              title="Abrir comprobante en Google Drive"
+                            >
+                              {fuenteBadge.label}
+                            </a>
+                          ) : (
+                            <span
+                              className={`px-2 py-0.5 rounded border text-[10px] font-black ${fuenteBadge.className}`}
+                            >
+                              {fuenteBadge.label}
+                            </span>
+                          )}
                         </div>
 
                         <div className="flex items-center justify-between gap-2">
@@ -607,6 +779,17 @@ export default function AdminPagosPage() {
                           </span>
                         </div>
 
+                        {comprobanteUrl && (
+                          <a
+                            href={comprobanteUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="mt-1.5 block w-full text-center bg-sky-950/80 hover:bg-sky-900 border border-sky-500/70 text-sky-200 font-black py-1.5 px-2 rounded text-[10px] uppercase tracking-wider transition"
+                          >
+                            [ VER COMPROBANTE ]
+                          </a>
+                        )}
+
                         {order.motivo_revision && (
                           <div className="mt-1.5 bg-red-950/70 border border-red-800/80 rounded p-1.5 text-red-200 text-[10px] font-bold">
                             MOTIVO: {order.motivo_revision}
@@ -615,38 +798,51 @@ export default function AdminPagosPage() {
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5 pt-2 border-t border-neutral-900">
-                      <button
-                        type="button"
-                        disabled={busyOrderKey !== null}
-                        onClick={() => handleOrderAction(order, 'reconcile')}
-                        className="bg-cyan-950/70 hover:bg-cyan-900/80 disabled:opacity-50 border border-cyan-600/70 text-cyan-200 font-black py-2 px-2 rounded text-[10px] uppercase cursor-pointer transition"
-                      >
-                        {busyOrderKey === `${order.order_id}:reconcile`
-                          ? 'PROCESANDO...'
-                          : '[ RE-CONCILIAR ]'}
-                      </button>
+                    <div className="space-y-1.5 pt-2 border-t border-neutral-900">
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
+                        <button
+                          type="button"
+                          disabled={busyOrderKey !== null || isCleaningClosed}
+                          onClick={() => handleOrderAction(order, 'reconcile')}
+                          className="bg-cyan-950/70 hover:bg-cyan-900/80 disabled:opacity-50 border border-cyan-600/70 text-cyan-200 font-black py-2 px-2 rounded text-[10px] uppercase cursor-pointer transition"
+                        >
+                          {busyOrderKey === `${order.order_id}:reconcile`
+                            ? 'PROCESANDO...'
+                            : '[ RE-CONCILIAR ]'}
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={busyOrderKey !== null || isCleaningClosed}
+                          onClick={() => handleOrderAction(order, 'approve_manual')}
+                          className="bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-black font-black py-2 px-2 rounded text-[10px] uppercase cursor-pointer transition"
+                        >
+                          {busyOrderKey === `${order.order_id}:approve_manual`
+                            ? 'APROBANDO...'
+                            : '[ APROBAR MANUAL ]'}
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={busyOrderKey !== null || isCleaningClosed}
+                          onClick={() => handleOrderAction(order, 'reject')}
+                          className="bg-red-950/70 hover:bg-red-900/80 disabled:opacity-50 border border-red-600/70 text-red-200 font-black py-2 px-2 rounded text-[10px] uppercase cursor-pointer transition"
+                        >
+                          {busyOrderKey === `${order.order_id}:reject`
+                            ? 'ENVIANDO...'
+                            : '[ PEDIR COMPROBANTE ]'}
+                        </button>
+                      </div>
 
                       <button
                         type="button"
-                        disabled={busyOrderKey !== null}
-                        onClick={() => handleOrderAction(order, 'approve_manual')}
-                        className="bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-black font-black py-2 px-2 rounded text-[10px] uppercase cursor-pointer transition"
+                        disabled={busyOrderKey !== null || isCleaningClosed}
+                        onClick={() => handleOrderAction(order, 'archive')}
+                        className="w-full bg-neutral-900 hover:bg-neutral-800 disabled:opacity-50 border border-neutral-700 text-neutral-300 font-bold py-1.5 px-2 rounded text-[10px] uppercase cursor-pointer transition"
                       >
-                        {busyOrderKey === `${order.order_id}:approve_manual`
-                          ? 'APROBANDO...'
-                          : '[ APROBAR MANUAL ]'}
-                      </button>
-
-                      <button
-                        type="button"
-                        disabled={busyOrderKey !== null}
-                        onClick={() => handleOrderAction(order, 'reject')}
-                        className="bg-red-950/70 hover:bg-red-900/80 disabled:opacity-50 border border-red-600/70 text-red-200 font-black py-2 px-2 rounded text-[10px] uppercase cursor-pointer transition"
-                      >
-                        {busyOrderKey === `${order.order_id}:reject`
-                          ? 'ENVIANDO...'
-                          : '[ PEDIR COMPROBANTE ]'}
+                        {busyOrderKey === `${order.order_id}:archive`
+                          ? 'ARCHIVANDO...'
+                          : '[ SACAR DE ESPERA ]'}
                       </button>
                     </div>
                   </article>

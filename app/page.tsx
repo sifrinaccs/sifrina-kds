@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useEffect, useRef, useCallback } from "react";
+import Link from "next/link";
 
 interface Order {
   id: string;
@@ -275,7 +276,15 @@ export default function IndustrialKDS() {
         </div>
         <div className="flex items-center gap-2.5 sm:gap-4">
           <div className="text-yellow-400 font-mono font-bold text-sm tracking-widest">{currentTime} VET</div>
-          
+
+          <Link
+            href="/pagos"
+            className="border border-neutral-700 hover:bg-neutral-800 text-neutral-400 hover:text-yellow-400 px-2 py-0.5 rounded text-[10px] cursor-pointer transition-colors"
+            title="Ir a la consola administrativa de pagos"
+          >
+            [ PAGOS ]
+          </Link>
+
           {/* Botón Discreto de Barrido Manual */}
           <button 
             onClick={triggerSweep} 

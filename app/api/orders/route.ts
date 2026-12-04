@@ -3,7 +3,6 @@ import {
   getOrders,
   getOrderById,
   upsertOrder,
-  updateOrderStatus,
   clearOrdersStore,
   parseCreatedAt,
 } from '@/lib/store';
@@ -14,6 +13,41 @@ export const revalidate = 0;
 
 const SIFRINA_SECRET = process.env.KDS_SECRET || 'SifrinaKDSSecure2026';
 const N8N_DISPATCH_WEBHOOK = 'https://devsifrinaccs.app.n8n.cloud/webhook/kds-despachado';
+
+/**
+ * Notifica a n8n cuando una orden pasa a estado 'dispatched'.
+ * Usa await para que Vercel Serverless no cierre el runtime antes de completar el fetch.
+ */
+async function notifyN8nDispatched(order: Order): Promise<void> {
+  try {
+    console.log(`[n8n Webhook Backend] Notificando despacho de orden ${order.id} a n8n...`);
+    const n8nRes = await fetch(N8N_DISPATCH_WEBHOOK, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-sifrina-secret': process.env.N8N_WEBHOOK_SECRET || process.env.KDS_SECRET || '',
+      },
+      body: JSON.stringify({
+        id: order.id,
+        customerName: order.customerName || '',
+        phone: order.phone || '',
+        status: 'dispatched',
+      }),
+    });
+
+    if (!n8nRes.ok) {
+      const errBody = await n8nRes.text().catch(() => '');
+      console.error(
+        `[n8n Webhook Backend] ❌ Error: n8n respondió con código ${n8nRes.status} para ${order.id}:`,
+        errBody
+      );
+    } else {
+      console.log(`[n8n Webhook Backend] ✔ Despacho notificado exitosamente a n8n para ${order.id}`);
+    }
+  } catch (n8nError) {
+    console.error(`[n8n Webhook Backend] ❌ Error conectando con n8n para ${order.id}:`, n8nError);
+  }
+}
 
 // Headers CORS para sincronización externa con n8n
 const corsHeaders = {
@@ -120,30 +154,7 @@ export async function POST(request: NextRequest) {
 
     // 3. MOVER EL DISPARO DEL WEBHOOK DE DESPACHO AL BACKEND (CERO ERRORES CORS)
     if (status === 'dispatched') {
-      try {
-        console.log(`[n8n Webhook Backend] Notificando despacho de orden ${savedOrder.id} a n8n...`);
-        const n8nRes = await fetch(N8N_DISPATCH_WEBHOOK, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'x-sifrina-secret': process.env.N8N_WEBHOOK_SECRET || process.env.KDS_SECRET || '',
-          },
-          body: JSON.stringify({
-            id: savedOrder.id,
-            phone: savedOrder.phone || '',
-            customerName: savedOrder.customerName || '',
-          }),
-        });
-
-        if (!n8nRes.ok) {
-          console.warn(`[n8n Webhook Backend] n8n respondió con código ${n8nRes.status} para ${savedOrder.id}`);
-        } else {
-          console.log(`[n8n Webhook Backend] ✔ Despacho notificado exitosamente a n8n para ${savedOrder.id}`);
-        }
-      } catch (n8nError) {
-        // Se envuelve en try/catch para no interrumpir la respuesta al KDS
-        console.error(`[n8n Webhook Backend] ❌ Error conectando con n8n para ${savedOrder.id}:`, n8nError);
-      }
+      await notifyN8nDispatched(savedOrder);
     }
 
     return NextResponse.json(savedOrder, { status: 200, headers: corsHeaders });
